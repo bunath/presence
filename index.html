@@ -2,6 +2,7 @@
 <html lang="fr">
 <head>
 <meta charset="UTF-8">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Gestion des Présences</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -1157,8 +1158,8 @@ function toast(msg,type='ok'){const t=document.getElementById('toast');t.textCon
 function showMsg(id,txt,type){const e=document.getElementById(id);if(!e)return;e.className='msg '+type;e.textContent=txt;e.style.display='block';}
 function showLoader(msg='Chargement...'){document.getElementById('loaderMsg').textContent=msg;document.getElementById('loader').classList.add('show');}
 function hideLoader(){document.getElementById('loader').classList.remove('show');}
-function openModal(html){document.getElementById('modalBox').innerHTML=html;document.getElementById('modalOv').classList.add('open');}
-function closeModal(){document.getElementById('modalOv').classList.remove('open');}
+function openModal(html,wide=false){const b=document.getElementById('modalBox');b.style.maxWidth=wide?'620px':'';b.style.maxHeight=wide?'92vh':'';b.style.overflow=wide?'auto':'';b.innerHTML=html;document.getElementById('modalOv').classList.add('open');}
+function closeModal(){document.getElementById('modalOv').classList.remove('open');const b=document.getElementById('modalBox');b.style.maxWidth='';b.style.maxHeight='';b.style.overflow='';window._scribeCodes=null;}
 document.getElementById('modalOv').addEventListener('click',e=>{if(e.target.id==='modalOv')closeModal();});
 
 /* ═══ NAVIGATION ═══ */
@@ -1262,7 +1263,7 @@ async function loginSheet(auto){
       active:p.active!==false&&p.active!=='false'
     }));
     S={
-      id:boot.feuille.id,name:boot.feuille.name,token:boot.token,
+      id:boot.feuille.id,name:boot.feuille.name,teacherEmail:boot.feuille.email||'',token:boot.token,
       config:cfg,persons:safePersons,records:boot.records||{},
       seances:{},seaLoaded:false,dirty:{}
     };
@@ -1594,6 +1595,7 @@ function renderAdmin(){
     <input type="file" id="hInput" accept=".xlsx,.xls" style="display:none" onchange="importHistory(event)">
     <div id="histMsg" style="display:none;margin-top:10px"></div></div>
 
+
   <div class="card" style="border-color:rgba(255,91,106,.3)"><div class="card-title" style="color:var(--red);margin-bottom:18px">⚠️ Zone dangereuse</div>
     <div style="display:flex;flex-direction:column;gap:16px">
       <div>
@@ -1605,8 +1607,60 @@ function renderAdmin(){
         <div style="font-size:11px;color:var(--muted);margin-top:8px;font-family:'JetBrains Mono',monospace">Supprime tout définitivement.</div>
       </div>
     </div></div>`;
-  el.innerHTML=admSubs()+`<div style="display:${admSub==='main'?'block':'none'}">${html}</div><div style="display:${admSub==='export'?'block':'none'}">${exportPanel()}</div>`;
+  el.innerHTML=admSubs()+`<div style="display:${admSub==='main'?'block':'none'}">${html}</div><div style="display:${admSub==='export'?'block':'none'}">${exportPanel()}</div><div style="display:${admSub==='scribe'?'block':'none'}">${scribePanel()}</div>`;
   initDnD();
+  if(admSub==='scribe')refreshScribeWorkspaceStatus();
+}
+
+/* ═══ MARTINEWS SCRIBE ═══ */
+function scribeEsc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+const SCRIBE_API_URL='https://nath.tailffd3b0.ts.net:10000/api';
+function openScribeModal(){
+  const count=S.persons.filter(p=>p.active!==false).length;
+  if(!count)return toast('Ajoutez au moins une personne active avant de créer Scribe','err');
+  openModal(`<div class="modal-title">📝 Créer Martinews Scribe</div>
+    <div style="font-size:12px;color:var(--muted);margin:-8px 0 16px">${count} personne(s) active(s) seront ajoutées à l'espace « ${scribeEsc(S.name)} ». Les codes seront montrés une seule fois et imprimables en PDF.</div>
+    <div class="auth-field"><label>Identifiant administrateur Scribe</label><input id="scrUser" class="no-icon" type="text" autocomplete="username" maxlength="80" required></div>
+    <div class="auth-field"><label>Mot de passe administrateur Scribe (10 caractères minimum)</label><input id="scrPwd" class="no-icon" type="password" autocomplete="new-password" minlength="10" maxlength="256" required></div>
+    <div class="auth-field"><label>E-mail du professeur (facultatif, notifications)</label><input id="scrEmail" class="no-icon" type="email" autocomplete="email" value="${scribeEsc(S.teacherEmail||'')}" placeholder="prof@exemple.fr"></div>
+    <div id="scrErr" class="auth-msg" style="display:none"></div>
+    <div style="font-size:11px;color:var(--muted);margin:4px 0 16px">La session Presence autorise la création et fournit la feuille d'appel. Aucun réglage de serveur n'est nécessaire. L'e-mail est facultatif.</div>
+    <div style="display:flex;gap:10px;justify-content:flex-end"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Annuler</button><button id="scrCreateBtn" class="btn btn-sm" onclick="createScribeWorkspace()">Créer l'espace</button></div>`);
+}
+async function createScribeWorkspace(){
+  const err=document.getElementById('scrErr');
+  const failForm=message=>{if(err){err.textContent=message;err.style.display='block';err.className='auth-msg error';}};
+  const adminUser=document.getElementById('scrUser')?.value.trim()||'';
+  const adminPassword=document.getElementById('scrPwd')?.value||'';
+  const teacherEmail=document.getElementById('scrEmail')?.value.trim()||'';
+  if(!S.id||!S.token)return failForm('Reconnectez-vous à Presence avant de créer l’espace Scribe.');
+  if(!adminUser||!adminPassword)return failForm('Saisissez l’identifiant et le mot de passe administrateur Scribe.');
+  if(adminPassword.length<10)return failForm('Le mot de passe admin doit contenir au moins 10 caractères.');
+  if(teacherEmail&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(teacherEmail))return failForm('Vérifiez l’adresse e-mail ou laissez le champ vide.');
+  const btn=document.getElementById('scrCreateBtn');if(btn)btn.disabled=true;
+  showLoader('Création de l’espace Scribe et des comptes…');
+  try{
+    const response=await fetch(SCRIBE_API_URL+'/workspaces',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({presenceId:S.id,presenceToken:S.token,adminUser,adminPassword,teacherEmail})});
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(data.error||`Erreur HTTP ${response.status}`);
+    if(!Array.isArray(data.users)||!data.users.length)throw new Error('Le serveur a créé l’espace sans renvoyer les codes. Contactez l’administrateur avant de réessayer.');
+    window._scribeCodes={sheetName:data.sheetName||S.name,users:data.users};
+    hideLoader();
+    const rows=data.users.map(u=>`<tr><td>${scribeEsc(u.name)}</td><td><code>${scribeEsc(u.user)}</code></td><td><b>${scribeEsc(u.code)}</b></td></tr>`).join('');
+    openModal(`<div class="modal-title">✅ Espace Scribe créé</div>
+      <p style="font-size:12px;color:var(--muted);margin:-8px 0 12px">${data.users.length} compte(s) ont été créés. Imprimez cette liste ou enregistrez-la en PDF maintenant : les codes ne pourront plus être affichés. Chaque personne devra ensuite choisir son mot de passe.</p>
+      <div style="max-height:42vh;overflow:auto"><table style="width:100%;border-collapse:collapse"><thead><tr><th style="text-align:left;padding:8px">Nom</th><th style="text-align:left;padding:8px">Identifiant</th><th style="text-align:left;padding:8px">Code</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Fermer</button><button class="btn btn-sm" onclick="printScribeCodes()">Imprimer / enregistrer en PDF</button></div>`,true);
+    refreshScribeWorkspaceStatus();
+    toast('Espace Martinews Scribe créé ✓');
+  }catch(e){hideLoader();failForm((e&&e.message)||'Impossible de joindre le serveur Scribe.');if(e&&/déjà|existe/i.test(e.message||''))refreshScribeWorkspaceStatus();}
+  finally{if(btn&&document.body.contains(btn))btn.disabled=false;}
+}
+function printScribeCodes(){
+  const pack=window._scribeCodes;if(!pack||!Array.isArray(pack.users)||!pack.users.length)return toast('La liste des codes n’est plus disponible','err');
+  const w=window.open('','_blank');if(!w)return toast('Autorisez la fenêtre d’impression pour enregistrer les codes en PDF','err');
+  const rows=pack.users.map(u=>`<tr><td>${scribeEsc(u.name)}</td><td>${scribeEsc(u.user)}</td><td><b>${scribeEsc(u.code)}</b></td></tr>`).join('');
+  w.document.open();w.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Codes Scribe — ${scribeEsc(pack.sheetName)}</title><style>body{font:14px Arial,sans-serif;margin:24mm;color:#18212c}h1{font-size:22px}p{line-height:1.5}table{width:100%;border-collapse:collapse;margin-top:18px}th,td{border:1px solid #8993a0;padding:9px;text-align:left}th{background:#eef2f6}small{color:#52606d}@media print{button{display:none}}</style></head><body><h1>Martinews Scribe — codes de première connexion</h1><p>Feuille : <b>${scribeEsc(pack.sheetName)}</b></p><p>Chaque personne se connecte avec le nom de la feuille, son identifiant et son code, puis choisit un mot de passe. Le code est supprimé après ce changement.</p><table><thead><tr><th>Nom</th><th>Identifiant</th><th>Code à 6 chiffres</th></tr></thead><tbody>${rows}</tbody></table><p><small>Conservez cette liste de manière confidentielle et remettez chaque code à la personne concernée.</small></p></body></html>`);w.document.close();w.focus();setTimeout(()=>w.print(),250);
 }
 
 /* ═══ SÉANCE ═══ */
@@ -1686,7 +1740,32 @@ async function seaVerify(d){
 
 /* ═══ EXPORT ═══ */
 let admSub='main';
-function admSubs(){return`<div class="subtabs"><button class="sub ${admSub==='main'?'on':''}" onclick="admGo('main')">⚙️ Réglages</button><button class="sub ${admSub==='export'?'on':''}" onclick="admGo('export')">📥 Export Excel</button></div>`;}
+function admSubs(){return`<div class="subtabs"><button class="sub ${admSub==='main'?'on':''}" onclick="admGo('main')">⚙️ Réglages</button><button class="sub ${admSub==='export'?'on':''}" onclick="admGo('export')">📥 Export Excel</button><button class="sub ${admSub==='scribe'?'on':''}" onclick="admGo('scribe')">📝 Martinews Scribe</button></div>`;}
+function scribePanel(){return`<div class="card"><div class="card-title" style="margin-bottom:10px">📝 Martinews Scribe</div><div id="scribeWorkspaceStatus" style="font-size:13px;color:var(--muted);margin-bottom:14px">Vérification de l’espace de travail…</div><div id="scribeWorkspaceAction"></div></div>`;}
+async function refreshScribeWorkspaceStatus(){
+  const status=document.getElementById('scribeWorkspaceStatus'),action=document.getElementById('scribeWorkspaceAction');
+  if(!status||!action)return;
+  status.textContent='Vérification de l’espace de travail…';action.innerHTML='';
+  try{
+    if(!S.id||!S.token)throw new Error('Reconnectez-vous à Presence pour vérifier cet espace.');
+    const response=await fetch(SCRIBE_API_URL+'/workspaces/status',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({presenceId:S.id,presenceToken:S.token})});
+    const data=await response.json().catch(()=>({}));
+    if(!response.ok)throw new Error(data.error||`Erreur HTTP ${response.status}`);
+    if(data.exists){
+      if(data.incomplete){status.innerHTML='<b style="color:var(--red)">⚠️ Un dossier Scribe existe mais sa création est incomplète. Ne relancez pas la création; contactez l’administrateur.</b>';return;}
+      const created=Number(data.createdAt||0),date=created?new Intl.DateTimeFormat('fr-FR',{dateStyle:'long',timeStyle:'short'}).format(new Date(created)):'date inconnue';
+      status.innerHTML=`<b style="color:var(--green)">✅ L’espace Scribe « ${scribeEsc(data.sheetName||S.name)} » est déjà créé.</b><br><span style="color:var(--muted)">${Number(data.usersCount)||0} compte(s) · créé le ${scribeEsc(date)} · administrateur : ${scribeEsc(data.adminUser||'non renseigné')}</span>`;
+      action.innerHTML='<div style="font-size:12px;color:var(--muted)">La création est désactivée pour cette feuille. Connectez-vous à Scribe avec le compte administrateur déjà défini.</div>';
+      return;
+    }
+    const count=S.persons.filter(p=>p.active!==false).length;
+    status.textContent=`Aucun espace Scribe n’a encore été créé pour cette feuille. ${count} personne(s) active(s) seront ajoutées.`;
+    action.innerHTML='<button class="btn btn-sm" onclick="openScribeModal()">Créer un espace de travail Scribe</button>';
+  }catch(e){
+    status.innerHTML=`<span style="color:var(--red)">Vérification impossible : ${scribeEsc((e&&e.message)||'serveur injoignable')}.</span>`;
+    action.innerHTML='<button class="btn btn-ghost btn-sm" onclick="refreshScribeWorkspaceStatus()">Réessayer</button>';
+  }
+}
 function admGo(s){admSub=s;renderAdmin();}
 function exportPanel(){
   const days=getCallDays(),r=d=>S.records[d]||{};
