@@ -1159,7 +1159,7 @@ function showMsg(id,txt,type){const e=document.getElementById(id);if(!e)return;e
 function showLoader(msg='Chargement...'){document.getElementById('loaderMsg').textContent=msg;document.getElementById('loader').classList.add('show');}
 function hideLoader(){document.getElementById('loader').classList.remove('show');}
 function openModal(html,wide=false){const b=document.getElementById('modalBox');b.style.maxWidth=wide?'620px':'';b.style.maxHeight=wide?'92vh':'';b.style.overflow=wide?'auto':'';b.innerHTML=html;document.getElementById('modalOv').classList.add('open');}
-function closeModal(){document.getElementById('modalOv').classList.remove('open');const b=document.getElementById('modalBox');b.style.maxWidth='';b.style.maxHeight='';b.style.overflow='';window._scribeCodes=null;}
+function closeModal(){document.getElementById('modalOv').classList.remove('open');const b=document.getElementById('modalBox');b.style.maxWidth='';b.style.maxHeight='';b.style.overflow='';window._scribeCodes=null;window._scribeAdminSession=null;window._scribeRoster=null;}
 document.getElementById('modalOv').addEventListener('click',e=>{if(e.target.id==='modalOv')closeModal();});
 
 /* ═══ NAVIGATION ═══ */
@@ -1662,6 +1662,79 @@ function printScribeCodes(){
   const rows=pack.users.map(u=>`<tr><td>${scribeEsc(u.name)}</td><td>${scribeEsc(u.user)}</td><td><b>${scribeEsc(u.code)}</b></td></tr>`).join('');
   w.document.open();w.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Codes Scribe — ${scribeEsc(pack.sheetName)}</title><style>body{font:14px Arial,sans-serif;margin:24mm;color:#18212c}h1{font-size:22px}p{line-height:1.5}table{width:100%;border-collapse:collapse;margin-top:18px}th,td{border:1px solid #8993a0;padding:9px;text-align:left}th{background:#eef2f6}small{color:#52606d}@media print{button{display:none}}</style></head><body><h1>Martinews Scribe — codes de première connexion</h1><p>Feuille : <b>${scribeEsc(pack.sheetName)}</b></p><p>Chaque personne se connecte avec le nom de la feuille, son identifiant et son code, puis choisit un mot de passe. Le code est supprimé après ce changement.</p><table><thead><tr><th>Nom</th><th>Identifiant</th><th>Code à 6 chiffres</th></tr></thead><tbody>${rows}</tbody></table><p><small>Conservez cette liste de manière confidentielle et remettez chaque code à la personne concernée.</small></p></body></html>`);w.document.close();w.focus();setTimeout(()=>w.print(),250);
 }
+function openScribeUsersModal(){
+  openModal(`<div class="modal-title">👥 Comptes Martinews Scribe</div>
+    <p style="font-size:12px;color:var(--muted);margin:-8px 0 16px">Connectez-vous avec le compte administrateur Scribe pour afficher la liste et l’état des comptes de cette feuille. Les mots de passe et anciens codes ne sont jamais affichés.</p>
+    <div class="auth-field"><label>Identifiant administrateur Scribe</label><input id="scrManageUser" class="no-icon" type="text" autocomplete="username" maxlength="80" required></div>
+    <div class="auth-field"><label>Mot de passe administrateur Scribe</label><input id="scrManagePwd" class="no-icon" type="password" autocomplete="current-password" maxlength="256" required></div>
+    <div id="scrManageErr" class="auth-msg" style="display:none"></div>
+    <div id="scrRoster"></div>
+    <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:16px"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Fermer</button><button id="scrManageBtn" class="btn btn-sm" onclick="loadScribeUsers()">Afficher les comptes</button></div>`,true);
+}
+async function scribeAdminRequest(path,token,options={}){
+  const response=await fetch(SCRIBE_API_URL+path,{...options,headers:{'Accept':'application/json',...(options.body?{'Content-Type':'application/json'}:{}),...(token?{Authorization:'Bearer '+token}:{}),...(options.headers||{})}});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok)throw new Error(data.error||`Erreur HTTP ${response.status}`);
+  return data;
+}
+async function loadScribeUsers(){
+  const err=document.getElementById('scrManageErr'),btn=document.getElementById('scrManageBtn');
+  const failForm=message=>{if(err){err.textContent=message;err.style.display='block';err.className='auth-msg error';}};
+  const user=document.getElementById('scrManageUser')?.value.trim()||'',secret=document.getElementById('scrManagePwd')?.value||'';
+  if(!user||!secret)return failForm('Saisissez les identifiants de l’administrateur Scribe.');
+  if(btn)btn.disabled=true;
+  if(err)err.style.display='none';
+  try{
+    const login=await scribeAdminRequest('/login',null,{method:'POST',body:JSON.stringify({sheet:S.name,user,secret})});
+    if(login.role!=='admin'||!login.token)throw new Error('Ce compte n’est pas administrateur de cet espace Scribe.');
+    const result=await scribeAdminRequest('/admin/users',login.token);
+    if(!Array.isArray(result))throw new Error('La liste des comptes reçue est invalide.');
+    window._scribeAdminSession={token:login.token};
+    window._scribeRoster={sheetName:S.name,users:result,codes:{},selected:result.filter(u=>u.pending).map(u=>u.id)};
+    document.getElementById('scrManageUser').disabled=true;
+    document.getElementById('scrManagePwd').value='';
+    document.getElementById('scrManagePwd').disabled=true;
+    if(btn)btn.style.display='none';
+    renderScribeRoster();
+  }catch(e){failForm((e&&e.message)||'Connexion au serveur Scribe impossible.');}
+  finally{if(btn&&document.body.contains(btn))btn.disabled=false;}
+}
+function toggleScribePending(id,checked){
+  const roster=window._scribeRoster;if(!roster)return;
+  roster.selected=checked?[...new Set([...roster.selected,id])]:roster.selected.filter(x=>x!==id);
+  const n=document.getElementById('scrPendingCount');if(n)n.textContent=String(roster.selected.length);
+}
+function renderScribeRoster(){
+  const host=document.getElementById('scrRoster'),roster=window._scribeRoster;if(!host||!roster)return;
+  const rows=roster.users.map(u=>{
+    const code=roster.codes[u.id],pending=!!u.pending;
+    const state=pending?(code?'<b style="color:var(--green)">Nouveau code généré</b>':'<span style="color:var(--orange)">Première connexion en attente</span>'):'<b style="color:var(--green)">Compte déjà créé · mot de passe défini</b>';
+    const select=pending?`<input type="checkbox" data-id="${scribeEsc(u.id)}" ${roster.selected.includes(u.id)?'checked':''} onchange="toggleScribePending(this.dataset.id,this.checked)" aria-label="Sélectionner ${scribeEsc(u.name)}">`:'';
+    return `<tr><td style="padding:8px">${select} ${scribeEsc(u.name)}</td><td style="padding:8px"><code>${scribeEsc(u.id)}</code></td><td style="padding:8px">${state}</td><td style="padding:8px"><b>${code?scribeEsc(code):'—'}</b></td></tr>`;
+  }).join('');
+  const pendingCount=roster.users.filter(u=>u.pending).length;
+  host.innerHTML=`<div style="margin:8px 0 12px;font-size:12px;color:var(--muted)">${roster.users.length} compte(s) dans « ${scribeEsc(roster.sheetName)} ». Les cases ne concernent que les comptes qui n’ont pas encore défini leur mot de passe.</div>
+    <div style="max-height:42vh;overflow:auto"><table style="width:100%;border-collapse:collapse"><thead><tr><th style="text-align:left;padding:8px">Nom</th><th style="text-align:left;padding:8px">Identifiant</th><th style="text-align:left;padding:8px">État</th><th style="text-align:left;padding:8px">Nouveau code</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div style="font-size:11px;color:var(--muted);margin:10px 0">Un ancien code ne peut pas être relu. Régénérer un code invalide l’ancien pour le compte sélectionné. Les comptes dont le mot de passe est déjà défini ne sont pas modifiés.</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-sm" onclick="regenerateScribeCodes()" ${pendingCount?'':'disabled'}>Régénérer les codes sélectionnés (<span id="scrPendingCount">${roster.selected.length}</span>)</button><button class="btn btn-ghost btn-sm" onclick="printScribeRoster()">Imprimer / enregistrer la liste en PDF</button></div>`;
+}
+async function regenerateScribeCodes(){
+  const roster=window._scribeRoster,session=window._scribeAdminSession;if(!roster||!session)return;
+  const ids=roster.selected.filter(id=>roster.users.some(u=>u.id===id&&u.pending));
+  if(!ids.length)return toast('Sélectionnez au moins un compte en attente','err');
+  if(!confirm(`Générer un nouveau code pour ${ids.length} compte(s) ? Leur ancien code sera invalidé.`))return;
+  try{
+    const result=await scribeAdminRequest('/admin/regenerate',session.token,{method:'POST',body:JSON.stringify({ids})});
+    for(const u of result.users||[])roster.codes[u.id]=u.code;
+    roster.selected=[];renderScribeRoster();toast('Nouveaux codes générés. Imprimez la liste maintenant.');
+  }catch(e){toast((e&&e.message)||'Impossible de générer les codes','err');}
+}
+function printScribeRoster(){
+  const roster=window._scribeRoster;if(!roster)return toast('La liste des comptes n’est plus disponible','err');
+  const w=window.open('','_blank');if(!w)return toast('Autorisez la fenêtre d’impression pour enregistrer la liste en PDF','err');
+  const rows=roster.users.map(u=>{const code=roster.codes[u.id],status=u.pending?(code?'Nouveau code généré':'Première connexion en attente · code non affiché'):'Compte déjà créé · mot de passe défini';return `<tr><td>${scribeEsc(u.name)}</td><td>${scribeEsc(u.id)}</td><td>${scribeEsc(status)}</td><td><b>${code?scribeEsc(code):'—'}</b></td></tr>`;}).join('');
+  w.document.open();w.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Comptes Scribe — ${scribeEsc(roster.sheetName)}</title><style>body{font:14px Arial,sans-serif;margin:20mm;color:#18212c}h1{font-size:22px}p{line-height:1.5}table{width:100%;border-collapse:collapse;margin-top:18px}th,td{border:1px solid #8993a0;padding:8px;text-align:left}th{background:#eef2f6}small{color:#52606d}@media print{button{display:none}}</style></head><body><h1>Martinews Scribe — comptes</h1><p>Feuille : <b>${scribeEsc(roster.sheetName)}</b></p><p>Les codes existants ne sont pas récupérables. Seuls les nouveaux codes générés pendant cette session sont imprimés.</p><table><thead><tr><th>Nom</th><th>Identifiant</th><th>État</th><th>Nouveau code</th></tr></thead><tbody>${rows}</tbody></table><p><small>Conservez ce document confidentiel et remettez chaque code uniquement à la personne concernée.</small></p></body></html>`);w.document.close();w.focus();setTimeout(()=>w.print(),250);
+}
 
 /* ═══ SÉANCE ═══ */
 let seaErr='';const SEA={drafts:{}},SEA_MAX=45000,SEA_TAGS=['P','DIV','BR','B','STRONG','I','EM','U','S','STRIKE','DEL','UL','OL','LI','H3'];
@@ -1755,7 +1828,7 @@ async function refreshScribeWorkspaceStatus(){
       if(data.incomplete){status.innerHTML='<b style="color:var(--red)">⚠️ Un dossier Scribe existe mais sa création est incomplète. Ne relancez pas la création; contactez l’administrateur.</b>';return;}
       const created=Number(data.createdAt||0),date=created?new Intl.DateTimeFormat('fr-FR',{dateStyle:'long',timeStyle:'short'}).format(new Date(created)):'date inconnue';
       status.innerHTML=`<b style="color:var(--green)">✅ L’espace Scribe « ${scribeEsc(data.sheetName||S.name)} » est déjà créé.</b><br><span style="color:var(--muted)">${Number(data.usersCount)||0} compte(s) · créé le ${scribeEsc(date)} · administrateur : ${scribeEsc(data.adminUser||'non renseigné')}</span>`;
-      action.innerHTML='<div style="font-size:12px;color:var(--muted)">La création est désactivée pour cette feuille. Connectez-vous à Scribe avec le compte administrateur déjà défini.</div>';
+      action.innerHTML='<div style="font-size:12px;color:var(--muted);margin-bottom:12px">La création est désactivée pour cette feuille : les comptes existants sont conservés. Vous pouvez afficher leur état et générer un nouveau code uniquement pour les personnes qui n’ont pas encore choisi leur mot de passe.</div><button class="btn btn-sm" onclick="openScribeUsersModal()">👥 Afficher la liste des comptes et codes</button>';
       return;
     }
     const count=S.persons.filter(p=>p.active!==false).length;
